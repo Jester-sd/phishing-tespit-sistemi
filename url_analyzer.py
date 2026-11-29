@@ -35,6 +35,32 @@ TRUSTED_DOMAINS = {
     "aa.com.tr", "btkakademi.gov.tr", "mevzuat.gov.tr"
 }
 
+BRAND_TARGETS = {
+    "steam": "steampowered.com",
+    "edevlet": "turkiye.gov.tr",
+    "e-devlet": "turkiye.gov.tr",
+    "turkiye": "turkiye.gov.tr",
+    "ptt": "ptt.gov.tr",
+    "mhrs": "mhrs.gov.tr",
+    "gib": "gib.gov.tr",
+    "microsoft": "microsoft.com",
+    "apple": "apple.com",
+    "google": "google.com",
+    "github": "github.com",
+}
+
+LEET_MAP = str.maketrans({
+    "0": "o",
+    "1": "i",
+    "3": "e",
+    "4": "a",
+    "5": "s",
+    "7": "t",
+    "@": "a",
+    "$": "s",
+})
+
+
 def is_ip_host(host: str) -> bool:
     clean_host = host.strip("[]")
     try:
@@ -43,10 +69,12 @@ def is_ip_host(host: str) -> bool:
     except ValueError:
         return False
 
+
 def is_trusted_domain(host: str) -> bool:
     if not host:
         return False
     return any(host == td or host.endswith("." + td) for td in TRUSTED_DOMAINS)
+
 
 def analyze_url(raw_url: str, model=None) -> dict:
     url = (raw_url or "").strip()
@@ -102,7 +130,7 @@ def analyze_url(raw_url: str, model=None) -> dict:
     if matched_tld and not trusted_host:
         score += 25
         structural_signals += 1
-        reasons.append(f"Yüksek riskli/sık kullanılan sahte TLD tespit edildi ({matched_tld})")
+        reasons.append(f"Yüksek riskli/sık kullanılan şüpheli TLD tespit edildi ({matched_tld})")
 
     matched_kw = [kw for kw in PHISHING_KEYWORDS if kw in full_lower]
     if matched_kw and not trusted_host:
@@ -167,6 +195,38 @@ def analyze_url(raw_url: str, model=None) -> dict:
         "nedenler": reasons,
     }
 
+
+def analyze_novel_url(raw_url: str) -> dict:
+    url = (raw_url or "").strip()
+    parse_target = url if url.startswith(("http://", "https://")) else "http://" + url
+    host = (urlparse(parse_target).hostname or "").lower()
+
+    if not host or is_trusted_domain(host):
+        return {"novel_url_score": 0, "reasons": []}
+
+    normalized_host = host.translate(LEET_MAP)
+    compact_host = re.sub(r"[^a-z0-9]", "", normalized_host)
+
+    score = 0
+    reasons = []
+
+    for brand, official_domain in BRAND_TARGETS.items():
+        clean_brand = re.sub(r"[^a-z0-9]", "", brand)
+        if clean_brand and clean_brand in compact_host and not host.endswith(official_domain):
+            if normalized_host != host:
+                score += 35
+                reasons.append(f"'{brand}' markası sayı/karakter dönüşümü (leet-speak) ile taklit ediliyor ({official_domain} değil)")
+            else:
+                score += 25
+                reasons.append(f"Resmi alan adı '{official_domain}' olmayan bir adreste '{brand}' ifadesi geçiyor")
+            break
+
+    return {
+        "novel_url_score": min(100, score),
+        "reasons": reasons,
+    }
+
+
 def main():
     model = joblib.load("phishing_model.joblib") if os.path.exists("phishing_model.joblib") else None
     test_urls = [
@@ -174,14 +234,19 @@ def main():
         "https://store.steampowered.com/",
         "https://nodejs.org/en/download/",
         "https://www.oyunindir.vip/kategori/pc-oyun-indir",
+        "http://st3am-destek.xyz/login",
     ]
     for u in test_urls:
         res = analyze_url(u, model=model)
+        novel = analyze_novel_url(u)
         print(f"\nURL       : {res['url']}")
         print(f"Risk Skoru: {res['risk_skoru']}/100 -> {res['durum']}")
+        if novel["novel_url_score"]:
+            print(f"Taklit Sk : +{novel['novel_url_score']} ({', '.join(novel['reasons'])})")
         if res["model_olasiligi"] is not None:
             print(f"Model Olas: {res['model_olasiligi']}")
         print(f"Nedenler  : {', '.join(res['nedenler']) if res['nedenler'] else 'Belirgin risk bulunamadı'}")
+
 
 if __name__ == "__main__":
     main()
